@@ -1,6 +1,7 @@
 ## next
 
 * Replace invalid UTF-8 in FreeIPMI output so a single sensor name no longer fails the whole scrape
+* Fix state of discrete sensors in native IPMI collector (#243)
 
 ## 1.10.1 / 2025-07-11
 
