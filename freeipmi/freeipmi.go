@@ -103,6 +103,9 @@ func contains(s []int64, elm int64) bool {
 
 func getValue(ipmiOutput []byte, regex *regexp.Regexp) (string, error) {
 	for line := range strings.SplitSeq(string(ipmiOutput), "\n") {
+		// BMC text ends up in label values, where invalid UTF-8 would fail
+		// the whole scrape. The replacement does not affect matching.
+		line = strings.ToValidUTF8(line, "\uFFFD")
 		match := regex.FindStringSubmatch(line)
 		if match == nil {
 			continue
@@ -196,7 +199,9 @@ func GetSensorData(ipmiOutput Result, excludeSensorIDs []int64) ([]SensorData, e
 		return result, fmt.Errorf("%s: %s", ipmiOutput.err, ipmiOutput.output)
 	}
 
-	r := csv.NewReader(bytes.NewReader(ipmiOutput.output))
+	// BMC text ends up in label values, where invalid UTF-8 would fail the
+	// whole scrape. The replacement does not affect CSV parsing.
+	r := csv.NewReader(strings.NewReader(strings.ToValidUTF8(string(ipmiOutput.output), "\uFFFD")))
 	fields, err := r.ReadAll()
 	if err != nil {
 		return result, err
@@ -463,7 +468,9 @@ func GetSELEvents(ipmiOutput Result) ([]SELEventData, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(ipmiOutput.output))
 	events := []SELEventData{}
 	for scanner.Scan() {
-		line := scanner.Text()
+		// BMC text ends up in label values, where invalid UTF-8 would fail
+		// the whole scrape. The replacement does not affect matching.
+		line := strings.ToValidUTF8(scanner.Text(), "\uFFFD")
 		match := ipmiSELEventRegex.FindStringSubmatch(line)
 		// ignore lines which does not matches event regexp
 		if match == nil {
