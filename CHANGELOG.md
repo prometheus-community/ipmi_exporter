@@ -1,5 +1,6 @@
 ## next
 
+* Rename `ipmi_sel_logs_count` to `ipmi_sel_entries` to follow Prometheus metric naming conventions, as it is a gauge, not a counter (#385)
 * Replace invalid UTF-8 in FreeIPMI output so a single sensor name no longer fails the whole scrape
 
 ## 1.10.1 / 2025-07-11
