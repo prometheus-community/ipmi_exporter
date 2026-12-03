@@ -17,7 +17,9 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +101,18 @@ func (c metaCollector) Collect(ch chan<- prometheus.Metric) {
 	target := ipmiTarget{
 		host:   c.target,
 		config: config,
+	}
+
+	// Skip local IPMI collection if no IPMI device is available.
+	if target.host == targetLocal && !hasLocalIPMIDevice() {
+		logger.Error("Local IPMI device not found",
+			"target", targetName(target.host))
+
+		for _, collector := range config.GetCollectors() {
+			markCollectorUp(ch, string(collector.Name()), 0)
+		}
+
+		return
 	}
 
 	for _, collector := range config.GetCollectors() {
@@ -197,4 +211,28 @@ func CloseNativeClient(ctx context.Context, client *ipmiclient.Client) {
 	if closeErr := client.Close(ctx); closeErr != nil {
 		logger.Warn("Failed to close IPMI client", "target", client.Host, "error", closeErr)
 	}
+}
+
+func hasLocalIPMIDevice() bool {
+	patterns := []string{
+		"/dev/ipmi[0-9]*",
+		"/dev/ipmi/[0-9]*",
+		"/dev/ipmidev/[0-9]*",
+	}
+
+	for _, pattern := range patterns {
+		devices, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+
+		for _, device := range devices {
+			info, err := os.Stat(device)
+			if err == nil && info.Mode()&os.ModeCharDevice != 0 {
+				return true
+			}
+		}
+	}
+
+	return false
 }
