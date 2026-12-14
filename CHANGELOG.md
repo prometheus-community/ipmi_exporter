@@ -1,6 +1,14 @@
 ## next
 
-* Replace invalid UTF-8 in FreeIPMI output so a single sensor name no longer fails the whole scrape
+## 1.11.0 / 2026-12-11
+
+* Replace invalid UTF-8 in FreeIPMI output so a single sensor name no longer fails the whole scrape (#389)
+* Add optional `collector_timeout` module setting to bound FreeIPMI subprocess runtime, disabled by default (#365)
+* Support custom port in native collectors
+* Update go-ipmi to v0.9.2 (#380, #395)
+* Document possible `ipmi_sensor_state` values (#360)
+* Remove `contrib/rpm`
+* Dependency/shared files updates and CI improvements
 
 ## 1.10.1 / 2025-07-11
 
