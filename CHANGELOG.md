@@ -1,5 +1,9 @@
 ## next
 
+## 1.11.1 / 2026-12-15
+
+* Fix container publish by removing armv7 from release
+
 ## 1.11.0 / 2026-12-11
 
 * Replace invalid UTF-8 in FreeIPMI output so a single sensor name no longer fails the whole scrape (#389)

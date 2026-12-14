@@ -18,4 +18,7 @@ all: precheck style unused build test
 DOCKER_IMAGE_NAME ?= ipmi-exporter
 DOCKER_REPO       ?= prometheuscommunity
 
+# armv7 removed due to missmatch naming with alpine arm/v7 manifest.
+DOCKER_ARCHS ?= amd64 arm64 ppc64le riscv64 s390x
+
 include Makefile.common
