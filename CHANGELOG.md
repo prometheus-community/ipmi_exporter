@@ -2,7 +2,7 @@
 
 ## 1.11.1 / 2026-12-15
 
-* Fix container publish by removing armv7 from release
+* Fix container publish for armv7 (#402)
 
 ## 1.11.0 / 2026-12-11
 
