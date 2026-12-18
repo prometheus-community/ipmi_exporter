@@ -105,7 +105,7 @@ func (c metaCollector) Collect(ch chan<- prometheus.Metric) {
 
 	// Skip local IPMI collection if no IPMI device is available.
 	if target.host == targetLocal && !hasLocalIPMIDevice() {
-		logger.Error("Local IPMI device not found",
+		logger.Debug("Local IPMI device not found",
 			"target", targetName(target.host))
 
 		for _, collector := range config.GetCollectors() {
