@@ -214,7 +214,11 @@ func (s *IPMIConfig) UnmarshalYAML(unmarshal func(any) error) error {
 		}
 	}
 	for _, selEvent := range s.SELEvents {
-		selEvent.Regex = regexp.MustCompile(selEvent.RegexRaw)
+		regex, err := regexp.Compile(selEvent.RegexRaw)
+		if err != nil {
+			return fmt.Errorf("invalid regex for sel_events entry %q: %w", selEvent.Name, err)
+		}
+		selEvent.Regex = regex
 	}
 	return nil
 }
