@@ -1,5 +1,7 @@
 ## next
 
+* Pass the FreeIPMI config on stdin so that collectors run through `sudo` work again (#406)
+
 ## 1.11.1 / 2026-12-15
 
 * Fix container publish for armv7 (#402)
