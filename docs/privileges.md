@@ -28,4 +28,18 @@ interface), you can do the following:
      ```
      See also the [sudo example config](../ipmi_local_sudo.yml).
 
+**NOTE:** The exporter passes the FreeIPMI configuration to these commands on
+standard input. If `sudo` is set up to log input (`log_input` or `log_stdin`),
+its I/O logs will contain that configuration, including the password if the
+module sets one. In that case, turn input logging off for the exporter user, and
+do not turn it on for the commands above with the `LOG_INPUT` tag or per-command
+`Defaults`, which take precedence:
+
+```
+Defaults:ipmi-exporter !log_input
+```
+
+This does not apply to `sudo-rs`. It has no input logging and prints an error
+for this setting on every run, which breaks some collectors.
+
 Note that no elevated privileges are necessary for getting remote metrics.

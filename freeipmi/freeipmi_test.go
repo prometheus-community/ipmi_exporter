@@ -16,6 +16,7 @@ package freeipmi
 import (
 	"context"
 	"log/slog"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,19 +72,19 @@ func TestExecuteContextWaitDelayUnblocksOnHeldPipe(t *testing.T) {
 	}
 }
 
-// TestExecuteContextConfigArrivesOnFd3 proves the config reaches the child
-// via the inherited pipe at /dev/fd/3, appended as --config-file.
-func TestExecuteContextConfigArrivesOnFd3(t *testing.T) {
+// TestExecuteContextConfigArrivesOnStdin proves the config reaches the child
+// via stdin, appended as --config-file /dev/fd/0.
+func TestExecuteContextConfigArrivesOnStdin(t *testing.T) {
 	config := "driver-type LAN\nprivilege-level admin\n"
-	// argv after append: -c <script> sh --config-file /dev/fd/3
-	// so $1 = --config-file, $2 = /dev/fd/3
-	result := ExecuteContext(context.Background(), "/bin/sh", []string{"-c", `cat "$2"`, "sh"}, config, "", testLogger)
+	// argv after append: -c <script> sh --config-file /dev/fd/0
+	// so $1 = --config-file, $2 = /dev/fd/0
+	result := ExecuteContext(context.Background(), "/bin/sh", []string{"-c", `echo "$1 $2"; cat "$2"`, "sh"}, config, "", testLogger)
 
 	if result.err != nil {
 		t.Fatalf("unexpected error: %v (output: %q)", result.err, result.output)
 	}
-	if string(result.output) != config {
-		t.Errorf("config did not arrive via /dev/fd/3: got %q, want %q", result.output, config)
+	if want := "--config-file /dev/fd/0\n" + config; string(result.output) != want {
+		t.Errorf("config did not arrive via /dev/fd/0: got %q, want %q", result.output, want)
 	}
 }
 
@@ -92,13 +93,85 @@ func TestExecuteContextConfigArrivesOnFd3(t *testing.T) {
 // /etc/freeipmi/freeipmi.conf; dropping --config-file would unmask it and
 // silently change behavior for local default modules.
 func TestExecuteContextEmptyConfigStillPassed(t *testing.T) {
-	result := ExecuteContext(context.Background(), "/bin/sh", []string{"-c", `echo "$#"`, "sh"}, "", "", testLogger)
+	result := ExecuteContext(context.Background(), "/bin/sh", []string{"-c", `echo "$1 $2"; cat "$2"`, "sh"}, "", "", testLogger)
 
 	if result.err != nil {
 		t.Fatalf("unexpected error: %v (output: %q)", result.err, result.output)
 	}
-	if got := strings.TrimSpace(string(result.output)); got != "2" {
-		t.Errorf("expected 2 appended args (--config-file /dev/fd/3), $# = %s", got)
+	if got, want := string(result.output), "--config-file /dev/fd/0\n"; got != want {
+		t.Errorf("expected --config-file with an empty config: got %q, want %q", got, want)
+	}
+}
+
+// TestExecuteContextConfigSurvivesClosedFds closes every fd above stderr
+// before reading the config, as sudo does before it runs a command
+// (https://github.com/prometheus-community/ipmi_exporter/issues/406).
+func TestExecuteContextConfigSurvivesClosedFds(t *testing.T) {
+	script := `exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-; exec cat "$2"`
+	for name, config := range map[string]string{
+		"empty":                   "",
+		"small":                   "driver-type LAN\nsession-timeout 5000\n",
+		"larger than pipe buffer": strings.Repeat("# padding\n", 100000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := ExecuteContext(context.Background(), "/bin/sh", []string{"-c", script, "sh"}, config, "", testLogger)
+
+			if result.err != nil {
+				t.Fatalf("unexpected error: %v (output: %.200q)", result.err, result.output)
+			}
+			if string(result.output) != config {
+				t.Errorf("config was not read completely: got %d bytes, want %d", len(result.output), len(config))
+			}
+		})
+	}
+}
+
+// TestExecuteContextUnreadConfig: a config that is never read must neither
+// block ExecuteContext nor leak the goroutine writing it.
+func TestExecuteContextUnreadConfig(t *testing.T) {
+	config := strings.Repeat("# padding\n", 100000)
+	for name, tc := range map[string]struct {
+		cmd     string
+		script  string
+		timeout time.Duration
+		wantErr string
+	}{
+		"tool exits early":            {cmd: "/bin/sh", script: "exit 0"},
+		"tool killed at deadline":     {cmd: "/bin/sh", script: "exec sleep 60", timeout: 300 * time.Millisecond, wantErr: "timed out"},
+		"tool cannot be started":      {cmd: "/nonexistent", wantErr: "no such file"},
+		"descendant keeps stdin open": {cmd: "/bin/sh", script: "exec 3<&0; sleep 10 >/dev/null 2>&1 & exit 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
+			}
+
+			before := runtime.NumGoroutine()
+			start := time.Now()
+			result := ExecuteContext(ctx, tc.cmd, []string{"-c", tc.script, "sh"}, config, "", testLogger)
+			elapsed := time.Since(start)
+
+			if tc.wantErr == "" && result.err != nil {
+				t.Errorf("unexpected error: %v (output: %q)", result.err, result.output)
+			}
+			if tc.wantErr != "" && (result.err == nil || !strings.Contains(result.err.Error(), tc.wantErr)) {
+				t.Errorf("expected an error containing %q, got: %v", tc.wantErr, result.err)
+			}
+			if elapsed > 3*time.Second {
+				t.Errorf("blocked on the unread config: took %s", elapsed)
+			}
+
+			// Goroutines owned by os/exec may need a moment to exit.
+			for deadline := time.Now().Add(time.Second); runtime.NumGoroutine() > before && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if after := runtime.NumGoroutine(); after > before {
+				t.Errorf("leaked goroutines: %d before, %d after", before, after)
+			}
+		})
 	}
 }
 

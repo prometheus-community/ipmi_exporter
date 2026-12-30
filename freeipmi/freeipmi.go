@@ -130,27 +130,25 @@ func Execute(cmd string, args []string, config, target string, logger *slog.Logg
 // tool's process group receives SIGTERM; if it still has not let go of its
 // output pipes after waitDelay, it is killed.
 func ExecuteContext(ctx context.Context, cmd string, args []string, config, target string, logger *slog.Logger) Result {
-	// The FreeIPMI config is handed over on an inherited anonymous pipe: the
-	// read end becomes fd 3 in the child (first ExtraFiles entry), addressed
-	// as /dev/fd/3 — available on every unix platform this package builds for,
-	// and FreeIPMI's config parser only needs access(R_OK) + open(2). Keeps
-	// credentials off the command line and the filesystem. The config is
-	// passed even when empty: an empty override deliberately masks any
-	// system-wide /etc/freeipmi/freeipmi.conf; omitting it would change
-	// behavior.
+	// The pipe keeps credentials out of argv and the filesystem. It has to be
+	// stdin, because sudo closes every fd above 2 before it runs the tool.
 	r, w, err := os.Pipe()
 	if err != nil {
 		return Result{nil, err}
 	}
-	defer r.Close()
 
-	args = append(args, "--config-file", "/dev/fd/3")
+	// Passed even when the config is empty: this masks any system-wide
+	// /etc/freeipmi/freeipmi.conf.
+	args = append(args, "--config-file", "/dev/fd/0")
 	if target != "" {
 		args = append(args, "-h", target)
 	}
 
 	c := exec.CommandContext(ctx, cmd, args...)
-	c.ExtraFiles = []*os.File{r}
+	c.Stdin = r
+	var out bytes.Buffer
+	c.Stdout = &out
+	c.Stderr = &out
 	// Run the tool in its own process group so cancellation can signal the
 	// whole group, not just the direct child.
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -165,21 +163,29 @@ func ExecuteContext(ctx context.Context, cmd string, args []string, config, targ
 	// orphaned grandchild after the child itself has exited.
 	c.WaitDelay = waitDelay
 
-	// Feed the config from a goroutine rather than up front: its size is
-	// unbounded (usernames, passwords, workaround flags), so writing before
-	// start could deadlock on the pipe buffer. The goroutine cannot leak —
-	// once both read ends are gone (child exited, deferred r.Close above), a
-	// blocked write fails with EPIPE and the goroutine exits.
+	// Write from a goroutine: a config larger than the pipe buffer would block
+	// until the tool reads it.
+	written := make(chan struct{})
 	go func() {
-		if _, err := w.Write([]byte(config)); err != nil && !errors.Is(err, syscall.EPIPE) {
+		defer close(written)
+		defer w.Close()
+		_, err := w.Write([]byte(config))
+		// Both errors only mean that the tool exited without reading it all.
+		if err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, os.ErrClosed) {
 			logger.Error("Error writing config to pipe", "error", err)
 		}
-		w.Close()
 	}()
 
 	logger.Debug("Executing", "command", cmd, "args", fmt.Sprintf("%+v", args))
 	start := time.Now()
-	out, err := c.CombinedOutput()
+	err = c.Start()
+	r.Close()
+	if err == nil {
+		err = c.Wait()
+	}
+	// Unblocks the writer if a descendant of the tool still holds the read end.
+	w.Close()
+	<-written
 	if err != nil {
 		// Distinguish a deadline kill from an ordinary non-zero exit so
 		// operators can tell a slow BMC from a failing tool.
@@ -189,7 +195,7 @@ func ExecuteContext(ctx context.Context, cmd string, args []string, config, targ
 			err = fmt.Errorf("error running %s: %s", cmd, err)
 		}
 	}
-	return Result{out, err}
+	return Result{out.Bytes(), err}
 }
 
 func GetSensorData(ipmiOutput Result, excludeSensorIDs []int64) ([]SensorData, error) {
